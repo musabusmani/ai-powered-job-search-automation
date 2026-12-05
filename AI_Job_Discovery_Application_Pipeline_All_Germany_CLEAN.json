@@ -1,0 +1,315 @@
+{
+  "name": "AI Job Discovery & Application Pipeline (All Germany)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "cf3d66c5-87bf-4daf-8efc-3f2917a4b7ea",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-576, -80]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "6b7728f5-8d59-4e0d-a946-f1e65d44e28c",
+      "name": "Daily Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-576, 112]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-1",
+              "name": "keywords",
+              "value": "GTM, Revenue, Commercial, Business Analyst, Operations, Analytics, Strategy, SAP, EDI, Founder",
+              "type": "string"
+            },
+            {
+              "id": "cfg-2",
+              "name": "locations",
+              "value": "Germany, Deutschland, Remote, Berlin, Munich, München, Hamburg, Frankfurt, Stuttgart, Cologne, Köln, Düsseldorf, Nuremberg, Nürnberg",
+              "type": "string"
+            },
+            {
+              "id": "cfg-3",
+              "name": "max_jobs",
+              "value": 15,
+              "type": "number"
+            },
+            {
+              "id": "cfg-4",
+              "name": "min_fit_score",
+              "value": 40,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "1316ebe7-585a-42df-b700-8cf2836ad204",
+      "name": "1. Search Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [-352, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://www.arbeitnow.com/api/job-board-api",
+        "options": {}
+      },
+      "id": "8c751515-de19-4edd-851f-cc182add549c",
+      "name": "2A. Fetch Arbeitnow Jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-112, -96],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v4/jobs",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "was",
+              "value": "Business Analyst"
+            },
+            {
+              "name": "size",
+              "value": "20"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "jobboerse-jobsuche"
+            },
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b2a0fc80-6584-48f3-9bd7-023f1b766154",
+      "name": "2B. Fetch Arbeitsagentur Jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-112, 112],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "id": "53afd556-c277-4459-9f06-475d75284996",
+      "name": "3. Merge Job Feeds",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [128, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('1. Search Config').first().json;\nconst maxJobs = Number(cfg.max_jobs) || 15;\nconst keywords = (cfg.keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);\nconst locations = (cfg.locations || '').split(',').map(l => l.trim().toLowerCase()).filter(Boolean);\n\nconst seen = new Set();\nconst normalized = [];\n\nfor (const item of $input.all()) {\n  const d = item.json;\n  if (Array.isArray(d.data)) {\n    for (const j of d.data) {\n      const title = j.title || '';\n      const company = j.company_name || '';\n      const location = j.location || (j.remote ? 'Remote' : 'Germany');\n      const url = j.url || '';\n      const key = `${company.toLowerCase()}|${title.toLowerCase()}`;\n      if (!url || seen.has(key)) continue;\n      const titleLower = title.toLowerCase();\n      const locLower = location.toLowerCase();\n      const locMatch = locations.length === 0 || locations.some(l => locLower.includes(l)) || j.remote || locLower.includes('homeoffice');\n      const kwMatch = keywords.length === 0 || keywords.some(k => titleLower.includes(k));\n      if (locMatch && kwMatch) {\n        seen.add(key);\n        normalized.push({ json: { source: 'Arbeitnow', company, job_title: title, location, job_url: url, raw_desc: j.description || '' } });\n      }\n    }\n  }\n  if (Array.isArray(d.stellenangebote)) {\n    for (const j of d.stellenangebote) {\n      const title = j.titel || j.beruf || '';\n      const company = j.arbeitgeber || '';\n      const locObj = j.arbeitsort || {};\n      const location = [locObj.ort, locObj.region, locObj.land].filter(Boolean).join(', ') || 'Germany';\n      const ref = j.refnr || '';\n      const url = j.externeUrl || (ref ? `https://www.arbeitsagentur.de/jobsuche/jobdetail/${ref}` : '');\n      const key = `${company.toLowerCase()}|${title.toLowerCase()}`;\n      if (!url || seen.has(key)) continue;\n      seen.add(key);\n      normalized.push({ json: { source: 'Arbeitsagentur', company, job_title: title, location, job_url: url, raw_desc: '' } });\n    }\n  }\n}\n\nreturn normalized.slice(0, maxJobs);"
+      },
+      "id": "4410e166-b7a3-4c53-8239-4bc802516e60",
+      "name": "4. Normalize, Filter & Dedupe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [352, 0]
+    },
+    {
+      "parameters": {
+        "url": "=https://r.jina.ai/{{ $json.job_url }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1
+            }
+          }
+        }
+      },
+      "id": "ac60c5f1-beb1-4d8a-a165-7cda6b1256ca",
+      "name": "5. Scrape Full Job Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [576, 0],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const meta = $('4. Normalize, Filter & Dedupe').item.json;\nconst scrapedText = ($json.data || $json.body || meta.raw_desc || '').toString();\nconst cleanJd = scrapedText.replace(/\\s+/g, ' ').trim().slice(0, 7500);\n\nconst emailMatch = cleanJd.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/);\nconst applyEmail = emailMatch ? emailMatch[0] : '';\n\nconst promptText = `You are an expert career strategist and ATS evaluator. Evaluate this job posting strictly against the candidate profile below. Never invent or exaggerate experience not present in the profile.\n\nCANDIDATE PROFILE:\n- Name: Muhammad Musab Usmani (Based in Germany; open to working anywhere in Germany, on-site, hybrid, or remote)\n- Education: M.Sc. International Information Systems at FAU Erlangen-Nürnberg (in progress, expected 2028); B.B.A. Management (4.44/5.00 GPA)\n- Current Role: Working Student in EDI & Digital Order Intake at Knauf Information Services GmbH (monitoring B2B order-to-cash transactions in Seeburger & Celonis, SAP PI-to-Seeburger migration testing, Jira & Confluence)\n- Past Experience: Business Analyst / Founder's Associate at NADRA Card Centre (launched 7 new ventures, segment prioritization, pricing/competitor analysis, HubSpot/Salesforce CRM workflows, Power BI & Excel reporting); Business & Data Analyst Intern at TraderVerse (SQL, Tableau, FTD/ARPU/LTV/churn & revenue forecasting, generative AI customer workflow automation with Tawk.to AI & Claude); External client onboarding & system training at Bravus Solutions; Procurement & SAP PO operations at Acecon Corporation\n- Technical Stack: SQL, Power BI (DAX, Power Query), Tableau, Excel (PivotTables, XLOOKUP, SUMIFS), SAP ERP/S4HANA basics, Seeburger, Celonis, Salesforce, HubSpot, Jira, Confluence, Python, REST APIs, JSON, Postman, n8n/workflow automation\n- Languages: English (C2 fluent), German (A1-B1, actively studying)\n- Target Roles: GTM Operations, Revenue Operations, Commercial Analytics, Business Analyst, Operations Analyst, SAP / EDI / Digital Order Intake, Founder's Associate\n\nJOB POSTING:\n- Company: ${meta.company || ''}\n- Title: ${meta.job_title || ''}\n- Location: ${meta.location || ''}\n- Description: ${cleanJd}\n\nReturn ONLY raw valid JSON (no markdown fences) with these exact keys:\n{\"fit_score\": 84, \"missing_keywords\": \"Comma-separated ATS keywords or German language requirement gaps from the JD\", \"tailored_bullets\": \"• Bullet 1...\\\\n• Bullet 2...\\\\n• Bullet 3...\", \"cover_letter_and_outreach\": \"Short 3-sentence tailored application note + 2-sentence LinkedIn recruiter DM.\"}`;\n\nreturn {\n  json: {\n    ...meta,\n    full_jd: cleanJd,\n    apply_email: applyEmail,\n    geminiPayload: {\n      contents: [\n        {\n          parts: [{ text: promptText }]\n        }\n      ]\n    }\n  }\n};"
+      },
+      "id": "41d4d60b-fc17-4089-b160-b8a54b0559cf",
+      "name": "6. Extract JD & Apply Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [784, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiPayload) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          }
+        }
+      },
+      "id": "9f44bbef-f370-4181-b2ca-0e20dff74320",
+      "name": "7. Gemini Fit Score & Tailor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1008, 0],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Gemini API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const base = $('6. Extract JD & Apply Email').item.json;\nconst rawText = $json?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';\nconst cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();\n\nlet parsed = {};\ntry {\n  parsed = JSON.parse(cleaned);\n} catch (e) {\n  parsed = {\n    fit_score: 0,\n    missing_keywords: 'Parse error',\n    tailored_bullets: cleaned,\n    cover_letter_and_outreach: ''\n  };\n}\n\nconst score = Number(parsed.fit_score) || 0;\nconst status = score >= 80 ? 'Strong Match' : (score >= 65 ? 'Moderate Match' : 'Low Match');\n\nreturn {\n  json: {\n    date_found: new Date().toISOString().split('T')[0],\n    source: base.source,\n    company: base.company,\n    job_title: base.job_title,\n    location: base.location,\n    job_url: base.job_url,\n    apply_email: base.apply_email,\n    fit_score: score,\n    match_tier: status,\n    missing_keywords: parsed.missing_keywords || '',\n    tailored_bullets: parsed.tailored_bullets || '',\n    cover_letter_and_outreach: parsed.cover_letter_and_outreach || '',\n    application_status: 'To Review'\n  }\n};"
+      },
+      "id": "c14c73f8-d39d-451c-a202-00cd6d03ec45",
+      "name": "8. Parse & Classify Roles",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1232, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "filter-score-cond",
+              "leftValue": "={{ $json.fit_score }}",
+              "rightValue": "={{ $('1. Search Config').first().json.min_fit_score }}",
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "64b11b66-7480-441e-ac3a-2af291d1778e",
+      "name": "9. Filter High-Fit Jobs",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [1456, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://script.google.com/macros/s/AKfycbzrYcoA6VhfPOt6eUTezTjxCWZqi54qcIlWdyXUXgLKM5cdfNne-B_NHWqQ6EFWoN9K/exec",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "d776694c-210e-4fb9-b624-aa35976f1bae",
+      "name": "10. Save to Job Tracker Sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1664, 0]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "1. Search Config", "type": "main", "index": 0 }]]
+    },
+    "Daily Schedule Trigger": {
+      "main": [[{ "node": "1. Search Config", "type": "main", "index": 0 }]]
+    },
+    "1. Search Config": {
+      "main": [
+        [
+          { "node": "2A. Fetch Arbeitnow Jobs", "type": "main", "index": 0 },
+          { "node": "2B. Fetch Arbeitsagentur Jobs", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "2A. Fetch Arbeitnow Jobs": {
+      "main": [[{ "node": "3. Merge Job Feeds", "type": "main", "index": 0 }]]
+    },
+    "2B. Fetch Arbeitsagentur Jobs": {
+      "main": [[{ "node": "3. Merge Job Feeds", "type": "main", "index": 1 }]]
+    },
+    "3. Merge Job Feeds": {
+      "main": [[{ "node": "4. Normalize, Filter & Dedupe", "type": "main", "index": 0 }]]
+    },
+    "4. Normalize, Filter & Dedupe": {
+      "main": [[{ "node": "5. Scrape Full Job Page", "type": "main", "index": 0 }]]
+    },
+    "5. Scrape Full Job Page": {
+      "main": [[{ "node": "6. Extract JD & Apply Email", "type": "main", "index": 0 }]]
+    },
+    "6. Extract JD & Apply Email": {
+      "main": [[{ "node": "7. Gemini Fit Score & Tailor", "type": "main", "index": 0 }]]
+    },
+    "7. Gemini Fit Score & Tailor": {
+      "main": [[{ "node": "8. Parse & Classify Roles", "type": "main", "index": 0 }]]
+    },
+    "8. Parse & Classify Roles": {
+      "main": [[{ "node": "9. Filter High-Fit Jobs", "type": "main", "index": 0 }]]
+    },
+    "9. Filter High-Fit Jobs": {
+      "main": [[{ "node": "10. Save to Job Tracker Sheet", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "f157dee7-1987-4cc6-8910-778c4c9bd94b",
+  "meta": {
+    "instanceId": "5cc25ac1a822d255e1cff24e1972f225a3fc8fafcd59fd95d39a6b5acaded366"
+  },
+  "id": "mMsWE2t1jQ3I0b8m",
+  "tags": []
+}
